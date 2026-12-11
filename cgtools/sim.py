@@ -42,7 +42,7 @@ RTL_SOURCES = [
         "ext/alex_axis_adapter.sv", "ext/alex_axi_dma_wr.sv",
         "ext/alex_axi_dma_rd.sv", "ext/xilinx_sdp.sv",
         "skid_buffer.sv", "ngultra_llpp_regs.v",
-        "ngultra_read_reserve.v")),
+        "ngultra_read_reserve.v", "ngultra_write_probe.v")),
 ]
 
 

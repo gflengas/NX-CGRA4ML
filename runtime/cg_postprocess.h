@@ -395,8 +395,12 @@ static struct {
     /* pool: row-pair maxima of the last even column, per channel */
     int32_t carry[CG_FUSED_CHANNELS][MODEL_PE_ROWS / 2];
 } fused __attribute__((aligned(8192)));
+#if MODEL_PE_ROWS == 8
+/* The set placement above is tuned for the 8-row array; other arrays
+ * (characterization builds) run with their natural layout. */
 typedef char cg_fused_values_sets[offsetof(__typeof__(fused), values) % 8192 == 0x1000 ? 1 : -1];
 typedef char cg_fused_table_sets[offsetof(__typeof__(fused), table) % 8192 == 0x1800 ? 1 : -1];
+#endif
 
 /* Prepares the fused pass when bundle `bundle_index` qualifies; returns 0
  * otherwise. A fused bundle's packets go to cg_fused_packet; neither

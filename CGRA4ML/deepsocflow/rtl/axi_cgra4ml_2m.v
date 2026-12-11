@@ -5,8 +5,9 @@
                         port, so they never share one with output writes)
       - s_llpp        : SoC LLPP0 port, served by ngultra_llpp_regs
 
-    No AXI arbiter is needed: the shared data port only combines disjoint
-    channel sets (the read DMA uses AR/R, the output DMA AW/W/B).
+    The shared data port combines disjoint channel sets (the read DMA uses
+    AR/R, the output DMA AW/W/B); ngultra_write_probe adds one-beat reads on
+    its AR/R that confirm each output burst before its B reaches the DMA.
 */
 `timescale 1ns/1ps
 `define VERILOG
@@ -177,6 +178,76 @@ ngultra_llpp_regs #(
     .reg_rd_data(reg_ext_rd_data)
 );
 
+
+// Core side of the shared port's reads and of the output writes' handshake
+// and responses: through the write-completion probe.
+wire [AXI_ID_WIDTH-1:0]   core_arid, core_rid, core_bid;
+wire [AXI_ADDR_WIDTH-1:0] core_araddr;
+wire [7:0]                core_arlen;
+wire [2:0]                core_arsize, core_arprot;
+wire [1:0]                core_arburst, core_rresp, core_bresp;
+wire                      core_arlock, core_arvalid, core_arready;
+wire [3:0]                core_arcache;
+wire [AXI_WIDTH-1:0]      core_rdata;
+wire                      core_rlast, core_rvalid, core_rready;
+wire                      core_awvalid, core_awready, core_bvalid, core_bready;
+
+ngultra_write_probe #(
+    .ID_WIDTH(AXI_ID_WIDTH),
+    .ADDR_WIDTH(AXI_ADDR_WIDTH),
+    .DATA_WIDTH(AXI_WIDTH)
+) WRITE_PROBE (
+    .clk(clk),
+    .rstn(rstn),
+    .s_awaddr(m_axi_shared_awaddr),
+    .s_awlen(m_axi_shared_awlen),
+    .s_awsize(m_axi_shared_awsize),
+    .s_awvalid(core_awvalid),
+    .s_awready(core_awready),
+    .m_awvalid(m_axi_shared_awvalid),
+    .m_awready(m_axi_shared_awready),
+    .m_bid(m_axi_shared_bid),
+    .m_bresp(m_axi_shared_bresp),
+    .m_bvalid(m_axi_shared_bvalid),
+    .m_bready(m_axi_shared_bready),
+    .s_bid(core_bid),
+    .s_bresp(core_bresp),
+    .s_bvalid(core_bvalid),
+    .s_bready(core_bready),
+    .s_arid(core_arid),
+    .s_araddr(core_araddr),
+    .s_arlen(core_arlen),
+    .s_arsize(core_arsize),
+    .s_arburst(core_arburst),
+    .s_arlock(core_arlock),
+    .s_arcache(core_arcache),
+    .s_arprot(core_arprot),
+    .s_arvalid(core_arvalid),
+    .s_arready(core_arready),
+    .m_arid(m_axi_shared_arid),
+    .m_araddr(m_axi_shared_araddr),
+    .m_arlen(m_axi_shared_arlen),
+    .m_arsize(m_axi_shared_arsize),
+    .m_arburst(m_axi_shared_arburst),
+    .m_arlock(m_axi_shared_arlock),
+    .m_arcache(m_axi_shared_arcache),
+    .m_arprot(m_axi_shared_arprot),
+    .m_arvalid(m_axi_shared_arvalid),
+    .m_arready(m_axi_shared_arready),
+    .m_rid(m_axi_shared_rid),
+    .m_rdata(m_axi_shared_rdata),
+    .m_rresp(m_axi_shared_rresp),
+    .m_rlast(m_axi_shared_rlast),
+    .m_rvalid(m_axi_shared_rvalid),
+    .m_rready(m_axi_shared_rready),
+    .s_rid(core_rid),
+    .s_rdata(core_rdata),
+    .s_rresp(core_rresp),
+    .s_rlast(core_rlast),
+    .s_rvalid(core_rvalid),
+    .s_rready(core_rready)
+);
+
 axi_cgra4ml #(
     .ROWS(ROWS),
     .COLS(COLS),
@@ -222,22 +293,22 @@ axi_cgra4ml #(
     .m_axi_pixel_rvalid(m_axi_weights_rvalid),
     .m_axi_pixel_rready(m_axi_weights_rready),
 
-    .m_axi_weights_arid(m_axi_shared_arid),
-    .m_axi_weights_araddr(m_axi_shared_araddr),
-    .m_axi_weights_arlen(m_axi_shared_arlen),
-    .m_axi_weights_arsize(m_axi_shared_arsize),
-    .m_axi_weights_arburst(m_axi_shared_arburst),
-    .m_axi_weights_arlock(m_axi_shared_arlock),
-    .m_axi_weights_arcache(m_axi_shared_arcache),
-    .m_axi_weights_arprot(m_axi_shared_arprot),
-    .m_axi_weights_arvalid(m_axi_shared_arvalid),
-    .m_axi_weights_arready(m_axi_shared_arready),
-    .m_axi_weights_rid(m_axi_shared_rid),
-    .m_axi_weights_rdata(m_axi_shared_rdata),
-    .m_axi_weights_rresp(m_axi_shared_rresp),
-    .m_axi_weights_rlast(m_axi_shared_rlast),
-    .m_axi_weights_rvalid(m_axi_shared_rvalid),
-    .m_axi_weights_rready(m_axi_shared_rready),
+    .m_axi_weights_arid(core_arid),
+    .m_axi_weights_araddr(core_araddr),
+    .m_axi_weights_arlen(core_arlen),
+    .m_axi_weights_arsize(core_arsize),
+    .m_axi_weights_arburst(core_arburst),
+    .m_axi_weights_arlock(core_arlock),
+    .m_axi_weights_arcache(core_arcache),
+    .m_axi_weights_arprot(core_arprot),
+    .m_axi_weights_arvalid(core_arvalid),
+    .m_axi_weights_arready(core_arready),
+    .m_axi_weights_rid(core_rid),
+    .m_axi_weights_rdata(core_rdata),
+    .m_axi_weights_rresp(core_rresp),
+    .m_axi_weights_rlast(core_rlast),
+    .m_axi_weights_rvalid(core_rvalid),
+    .m_axi_weights_rready(core_rready),
 
     .m_axi_output_awid(m_axi_shared_awid),
     .m_axi_output_awaddr(m_axi_shared_awaddr),
@@ -247,17 +318,17 @@ axi_cgra4ml #(
     .m_axi_output_awlock(m_axi_shared_awlock),
     .m_axi_output_awcache(m_axi_shared_awcache),
     .m_axi_output_awprot(m_axi_shared_awprot),
-    .m_axi_output_awvalid(m_axi_shared_awvalid),
-    .m_axi_output_awready(m_axi_shared_awready),
+    .m_axi_output_awvalid(core_awvalid),
+    .m_axi_output_awready(core_awready),
     .m_axi_output_wdata(m_axi_shared_wdata),
     .m_axi_output_wstrb(m_axi_shared_wstrb),
     .m_axi_output_wlast(m_axi_shared_wlast),
     .m_axi_output_wvalid(m_axi_shared_wvalid),
     .m_axi_output_wready(m_axi_shared_wready),
-    .m_axi_output_bid(m_axi_shared_bid),
-    .m_axi_output_bresp(m_axi_shared_bresp),
-    .m_axi_output_bvalid(m_axi_shared_bvalid),
-    .m_axi_output_bready(m_axi_shared_bready)
+    .m_axi_output_bid(core_bid),
+    .m_axi_output_bresp(core_bresp),
+    .m_axi_output_bvalid(core_bvalid),
+    .m_axi_output_bready(core_bready)
 );
 
 endmodule

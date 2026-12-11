@@ -29,9 +29,22 @@ DEFAULT_NXPYTHON = "/opt/NanoXplore/nxdesignsuite-24.3.0.0/bin/nxpython"
 # divider values specify a nominal, not measured, frequency. The preset selects
 # the clock; a build's flow.py copy carries it in the FABRIC_CLOCK_MHZ line below.
 CLOCK_PROFILES = {
+    # 15-25 MHz: characterization builds only (--clock-mhz), not qualified presets.
+    # 25 MHz divided reference, 450 MHz VCO, output divider 2, / 15.
+    15: {"reference_mhz": 400, "ref_intdiv": 15, "fbk_intdiv": 8, "clk_outdiv1": 6, "pll_odf": 1},
+    # 25 MHz divided reference, 300 MHz VCO, / 15.
+    20: {"reference_mhz": 400, "ref_intdiv": 15, "fbk_intdiv": 5, "clk_outdiv1": 6, "pll_odf": 0},
+    # 12.5 MHz divided reference, 375 MHz VCO, / 15.
+    25: {"reference_mhz": 400, "ref_intdiv": 31, "fbk_intdiv": 14, "clk_outdiv1": 6, "pll_odf": 0},
     30: {"reference_mhz": 400, "ref_intdiv": 15, "fbk_intdiv": 8, "clk_outdiv1": 6, "pll_odf": 0},
+    # 12.5 MHz divided reference, 525 MHz VCO, / 15 (characterization only).
+    35: {"reference_mhz": 400, "ref_intdiv": 31, "fbk_intdiv": 20, "clk_outdiv1": 6, "pll_odf": 0},
     # 20 MHz divided reference, 600 MHz VCO, / 15.
     40: {"reference_mhz": 400, "ref_intdiv": 19, "fbk_intdiv": 14, "clk_outdiv1": 6, "pll_odf": 0},
+    # Characterization only: 12.5 MHz reference, 675 MHz VCO, / 15.
+    45: {"reference_mhz": 400, "ref_intdiv": 31, "fbk_intdiv": 26, "clk_outdiv1": 6, "pll_odf": 0},
+    # Characterization only: 25 MHz reference, 750 MHz VCO, / 15.
+    50: {"reference_mhz": 400, "ref_intdiv": 15, "fbk_intdiv": 14, "clk_outdiv1": 6, "pll_odf": 0},
 }
 FABRIC_CLOCK_MHZ = 30
 FABRIC_CLOCK_TARGET = "rg~clk_50_0mhz"
@@ -140,6 +153,7 @@ RTL_FILES = [
     "skid_buffer.sv",
     "ngultra_llpp_regs.v",
     "ngultra_read_reserve.v",
+    "ngultra_write_probe.v",
     "ext/xilinx_sdp.sv",
 ]
 SHELL = "ngultra_cgra4ml_top.v"
@@ -505,6 +519,58 @@ def qualify_and_generate(project_dir, manifest_hash):
         project.destroy()
 
 
+def unqualified_main(argv):
+    """Characterization only: a bitstream from a build's routed archive whatever its
+    timing, in <project>/unqualified-bitstream with result.json "qualified": false.
+    Runs both STA corners through the build's own flow.py (its clock) and records
+    the slacks instead of requiring them. Never use for a qualified image.
+    Run under nxpython: nxpython create_nx_cgra4ml_project.py --unqualified-bitstream DIR"""
+    parser = argparse.ArgumentParser(description=unqualified_main.__doc__)
+    parser.add_argument('project_dir', type=Path)
+    project_dir = parser.parse_args(argv).project_dir.resolve()
+    manifest = json.loads((project_dir / 'staging-manifest.json').read_text())
+    configure_clock(manifest['fabric_clock_mhz'])
+    flow = project_dir / 'flow.py'
+    # The build's inputs, except this script, which may have changed since staging.
+    changed = [name for name, pin in manifest['sha256'].items()
+               if Path(name) != Path(__file__).resolve() and digest(Path(name)) != pin]
+    if changed:
+        raise ValueError(f'staged inputs changed: {changed}')
+    archive = project_dir / 'routed-auto.nym'
+    archive_hash = digest(archive)
+    result = dict(qualified=False, fabric_clock_mhz=FABRIC_CLOCK_MHZ, archive=str(archive),
+                  archive_sha256=archive_hash, corners={})
+    for corner in ('worstcase', 'bestcase'):
+        output = project_dir / f'unqualified-sta-{corner}'
+        command = [str(Path(os.environ['NANOXPLORE_PREFIX']) / 'bin/nxpython'), str(flow),
+                   '--resume', '--archive', str(archive), '--archive-sha256', archive_hash,
+                   '--output', str(output), '--stage', 'STA', '--conditions', corner]
+        with (project_dir / f'unqualified-sta-{corner}.log').open('x') as log:
+            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+        reviewed = review(output, corner, FABRIC_CLOCK_NAME, FABRIC_PERIOD_NS, FABRIC_CLOCK_TARGET)
+        result['corners'][corner] = {key: reviewed[key] for key in
+                                     ('status', 'minimum_setup_ns', 'minimum_hold_ns')}
+    if digest(archive) != archive_hash:
+        raise ValueError('routed archive changed')
+    from nxpython import createProject, setDirAutoChange
+    output = project_dir / 'unqualified-bitstream'
+    output.mkdir(exist_ok=False)
+    setDirAutoChange(False)
+    project = createProject(str(output))
+    try:
+        project.load(str(archive))
+        project.setDirectory(str(output))
+        project.generateBitstream(str(output / 'bitstream.nxb'))
+        if not (output / 'bitstream.nxb').is_file():
+            raise RuntimeError('bitstream generation did not produce its output')
+        result['bitstream_sha256'] = digest(output / 'bitstream.nxb')
+        (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    finally:
+        project.destroy()
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 # nxpython transcript of a build (main fills it in). The mapping directive puts
 # the read-reservation FIFO memories in NX_RAM blocks: as register files they
 # congest routing near the SoC ports.
@@ -571,6 +637,8 @@ def main(argv=None) -> int:
         return 0
     if argv[:1] == ["--review-sta"]:
         return review_sta_main(argv[1:])
+    if argv[:1] == ["--unqualified-bitstream"]:
+        return unqualified_main(argv[1:])
     parser = argparse.ArgumentParser(
         description="Stage and build a NanoXplore CGRA4ML project for one qualified image preset.",
         epilog="Use --resume --help for checkpoint execution, or --review-sta --help for report review.",
@@ -592,9 +660,33 @@ def main(argv=None) -> int:
         help="NanoXplore place/route random seed (default: the preset's).")
     parser.add_argument("--hardware-preset", choices=sorted(HARDWARE_PRESETS), default="regression4",
         help="Qualified image preset: hardware.json must match it (default: regression4).")
+    parser.add_argument("--clock-mhz", type=int, choices=sorted(CLOCK_PROFILES), default=None,
+        help="Characterization build: the preset at another nominal clock (its hardware.json "
+             "with this frequency_mhz); not a qualified image.")
+    parser.add_argument("--pll", default=None, metavar="REF,FBK,OUTDIV1,ODF",
+        help="Characterization build: explicit PLL dividers (ref_intdiv, fbk_intdiv, "
+             "clk_outdiv1, pll_odf) that must give the build clock; not a qualified image.")
+    parser.add_argument("--processing-elements", default=None, metavar="ROWSxCOLS",
+        help="Characterization build: the preset with another PE array (its hardware.json "
+             "with these processing_elements); not a qualified image.")
     args = parser.parse_args(argv)
     build = HARDWARE_PRESETS[args.hardware_preset]
     preset = build["hardware"]
+    if args.clock_mhz is not None:
+        preset = dict(preset, frequency_mhz=args.clock_mhz)
+    if args.processing_elements is not None:
+        rows, cols = (int(value) for value in args.processing_elements.lower().split("x"))
+        preset = dict(preset, processing_elements=[rows, cols])
+    pll_override = None
+    if args.pll is not None:
+        if args.clock_mhz is None:
+            parser.error("--pll requires --clock-mhz")
+        values = [int(value) for value in args.pll.split(",")]
+        if len(values) != 4:
+            parser.error("--pll takes REF,FBK,OUTDIV1,ODF")
+        pll_override = dict(CLOCK_PROFILES[args.clock_mhz], **dict(zip(
+            ("ref_intdiv", "fbk_intdiv", "clk_outdiv1", "pll_odf"), values)))
+        CLOCK_PROFILES[args.clock_mhz] = pll_override
     configure_clock(preset["frequency_mhz"])
     seed = build["seed"] if args.seed is None else args.seed
     pll_settings = get_pll_config()
@@ -686,8 +778,10 @@ def main(argv=None) -> int:
     flow_source = flow.read_text()
     if flow_source.count("\nFABRIC_CLOCK_MHZ = 30\n") != 1:
         raise ValueError("cannot set the build clock in flow.py")
+    override = "" if pll_override is None else \
+        f"\nCLOCK_PROFILES[{FABRIC_CLOCK_MHZ}] = {pll_override!r}"
     flow.write_text(flow_source.replace("\nFABRIC_CLOCK_MHZ = 30\n",
-                                        f"\nFABRIC_CLOCK_MHZ = {FABRIC_CLOCK_MHZ}\n"))
+                                        f"{override}\nFABRIC_CLOCK_MHZ = {FABRIC_CLOCK_MHZ}\n"))
 
     # The nxpython transcript: synthesize, place and route up to --stop-after,
     # then qualify both routed corners and generate the bitstream.
